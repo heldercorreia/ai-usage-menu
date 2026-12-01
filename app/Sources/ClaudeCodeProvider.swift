@@ -104,7 +104,26 @@ actor ClaudeCodeProvider: Provider {
             if let shell = try? await LocalCommand.runOffPool(URL(fileURLWithPath: "/bin/zsh"), ["-lc","command -v claude"], in: URL(fileURLWithPath: "/"), timeout: 5),
                let path = shell.stdout.split(separator: "\n").last.map(String.init), path.hasPrefix("/"), LocalCommand.isRunnable(path) { cached = URL(fileURLWithPath: path) }
         }
+        // Last, the desktop app's own copy, so a Claude Code on the user's PATH always wins.
+        if cached == nil, let bundled = Self.desktopBundledCLIs().first(where: LocalCommand.isRunnable) {
+            cached = URL(fileURLWithPath: bundled)
+        }
         return cached
+    }
+
+    /// The Claude desktop app keeps its own Claude Code CLI under
+    /// ~/Library/Application Support/Claude/claude-code/<version>/<build>/claude.app/Contents/MacOS/claude.
+    /// Newest version first, so a Mac with only the desktop app still finds a CLI.
+    static func desktopBundledCLIs() -> [String] {
+        let fm = FileManager.default
+        let root = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Claude/claude-code")
+        let versions = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? [])
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        return versions.flatMap { version -> [String] in
+            let dir = root.appendingPathComponent(version)
+            return ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
+                .map { dir.appendingPathComponent($0).appendingPathComponent("claude.app/Contents/MacOS/claude").path }
+        }
     }
 
     func isAvailable() async -> Bool { await resolve() != nil }
