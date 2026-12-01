@@ -126,6 +126,24 @@ actor ClaudeCodeProvider: Provider {
         }
     }
 
+    /// True only when `claude auth status` answers loggedIn: false with authMethod "none".
+    /// Any other answer (an API key, Bedrock, Vertex, an error) keeps the reading as it was.
+    private func isSignedOut(_ binary: URL) async -> Bool {
+        struct Status: Decodable { let loggedIn: Bool; let authMethod: String? }
+        guard let result = try? await LocalCommand.runOffPool(binary, ["auth", "status"], in: workdir, timeout: 5, extraEnvironment: Self.quietEnvironment),
+              let status = try? JSONDecoder().decode(Status.self, from: Data(result.stdout.utf8)) else { return false }
+        return !status.loggedIn && status.authMethod == "none"
+    }
+
+    /// `claude` for the usual install locations, otherwise the full path, so the command works as shown.
+    static func loginCommand(for binary: URL) -> String {
+        let usual = ["~/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"].map { ($0 as NSString).expandingTildeInPath }
+        if usual.contains(binary.path) { return "claude auth login" }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let path = binary.path.hasPrefix(home + "/") ? "$HOME" + binary.path.dropFirst(home.count) : binary.path
+        return "\"" + path + "\" auth login"
+    }
+
     func isAvailable() async -> Bool { await resolve() != nil }
     func read() async -> ProviderSnapshot {
         guard let binary = await resolve() else { return .init(asOf: Date(), state: .notInstalled) }
@@ -141,6 +159,13 @@ actor ClaudeCodeProvider: Provider {
             if let cache = ClaudeUsageCache.read(), cache.fetchedAt >= started.addingTimeInterval(-1) {
                 snapshot.limits = ClaudeUsageCache.apply(cache, to: snapshot.limits)
             }
+            // A Claude Code that isn't signed in also prints the pay-per-use cost summary, which reads as
+            // an API-key sign-in. Ask Claude Code which it is (seen with the desktop app's bundled CLI).
+            if snapshot.state == .nonSubscription, await isSignedOut(binary) {
+                snapshot.state = .signedOut
+            }
+            // The sign-in screen shows rawText as the command to run.
+            if snapshot.state == .signedOut { snapshot.rawText = Self.loginCommand(for: binary) }
             if output.status != 0, snapshot.state != .signedOut, !(snapshot.state == .nonSubscription && !body.isEmpty && output.stderr.isEmpty) {
                 return .init(asOf: Date(), state: .failed(output.stderr.isEmpty ? body : output.stderr))
             }
