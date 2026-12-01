@@ -19,6 +19,13 @@ struct CommandOutput {
 // Drain both pipes while the child runs, including when a verbose CLI fills stderr.
 enum LocalCommand {
     enum Failure: Error { case timedOut, oversized }
+    /// True for a regular executable file. FileManager.isExecutableFile is also true for directories
+    /// (an .app bundle has its x bit set), and running one fails with "Permission denied".
+    static func isRunnable(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+            && FileManager.default.isExecutableFile(atPath: path)
+    }
     static func run(_ binary: URL, _ arguments: [String], in directory: URL, timeout: TimeInterval = 20, extraEnvironment: [String: String] = [:]) throws -> CommandOutput {
         let process = Process(), output = Pipe(), errors = Pipe()
         process.executableURL = binary
@@ -83,19 +90,19 @@ actor ClaudeCodeProvider: Provider {
 
     func resolve() async -> URL? {
         let override = UserDefaults.standard.string(forKey: "claudePath")
-        if override != lastOverride || cached.map({ !FileManager.default.isExecutableFile(atPath: $0.path) }) == true {
+        if override != lastOverride || cached.map({ !LocalCommand.isRunnable($0.path) }) == true {
             cached = nil; version = nil; attemptedShell = false; lastOverride = override
         }
         if let cached { return cached }
         var paths = [override, "~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"].compactMap { $0 }
         paths = paths.map { ($0 as NSString).expandingTildeInPath }
-        if let found = paths.first(where: FileManager.default.isExecutableFile(atPath:)) {
+        if let found = paths.first(where: LocalCommand.isRunnable) {
             cached = URL(fileURLWithPath: found)
         } else if !attemptedShell {
             attemptedShell = true
             // The login shell runs the user's profile, so it gets a short timeout and runs once per launch.
             if let shell = try? await LocalCommand.runOffPool(URL(fileURLWithPath: "/bin/zsh"), ["-lc","command -v claude"], in: URL(fileURLWithPath: "/"), timeout: 5),
-               let path = shell.stdout.split(separator: "\n").last.map(String.init), path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) { cached = URL(fileURLWithPath: path) }
+               let path = shell.stdout.split(separator: "\n").last.map(String.init), path.hasPrefix("/"), LocalCommand.isRunnable(path) { cached = URL(fileURLWithPath: path) }
         }
         return cached
     }
